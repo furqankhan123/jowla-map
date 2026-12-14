@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.26.5]
+- Back to pin coordinates for route stops; address waypoints entered from the wrong street
+
 ## [0.26.4]
 - Route to each house's own street using its address instead of the nearest road to the pin
 

@@ -246,14 +246,6 @@
     return String(address || '').split(',')[0].trim();
   }
 
-  /** Routes API waypoint for a stop. A street address (number + street) routes to the street the house
-      fronts; a pin's nearest road can be a boulevard behind it. Falls back to the pin's lat/lng. */
-  function waypointFor(stop, useAddress) {
-    var a = String((stop && stop.address) || '').trim();
-    if (useAddress && /^\d+[a-z]?\s+\S+/i.test(a) && a.length >= 8) return { address: a };
-    return { location: { latLng: { latitude: stop.latitude, longitude: stop.longtitude } } };
-  }
-
   /** "Street sweep": visit each street once in one direction, chain streets by nearest end. */
   function streetSweepOrder(start, stops) {
     var groups = {};
@@ -304,7 +296,7 @@
   }
 
   var api = {
-    pinIconUrl: pinIconUrl, waypointFor: waypointFor,
+    pinIconUrl: pinIconUrl,
     mergeColumnRanges: mergeColumnRanges,
     decodePolyline: decodePolyline, countTurns: countTurns, streetKey: streetKey, addressLine1: addressLine1, streetSweepOrder: streetSweepOrder,
     bestStopSet: bestStopSet,

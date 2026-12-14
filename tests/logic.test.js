@@ -154,13 +154,6 @@ console.log('isAutoVisit ok');
   console.log('turns/sweep ok');
 })();
 
-// --- waypointFor: address waypoint (street the house fronts) vs lat/lng fallback
-const wpStop = { address: '12 Example St, Sampletown', latitude: 40, longtitude: -100 };
-assert.deepStrictEqual(L.waypointFor(wpStop, true), { address: '12 Example St, Sampletown' });
-assert.deepStrictEqual(L.waypointFor(wpStop, false), { location: { latLng: { latitude: 40, longitude: -100 } } });
-assert.ok(L.waypointFor({ address: 'Example St', latitude: 1, longtitude: 2 }, true).location);
-assert.ok(L.waypointFor({ latitude: 1, longtitude: 2 }, true).location);
-
 // --- pinIconUrl: status pin badge on route markers
 assert.strictEqual(L.pinIconUrl('grn-blank'), 'https://maps.google.com/mapfiles/kml/paddle/grn-blank.png');
 assert.strictEqual(L.pinIconUrl(' ylw-circle '), 'https://maps.google.com/mapfiles/kml/paddle/ylw-circle.png');
