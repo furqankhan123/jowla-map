@@ -352,15 +352,20 @@ async function runOptimization(map, start, bounds, source) {
 }
 
 // Pin nudging: a pin can sit nearer a boulevard behind the house than the street named in its address,
-// and Google snaps a waypoint to the nearest road. Reverse-geocode the road at the pin; if it is not the
-// address's street, look at rings of points around the pin and use the nearest one whose road matches.
-// Results are cached per stop on this device so each stop is checked once (geocoding calls cost money).
-const NUDGE_KEY = 'jowla-nudge-v1';
-const NUDGE_RADII = [12, 25, 40];
+// and Google snaps a waypoint to the nearest road (the reverse geocoder's "nearest road" can disagree, so
+// it cannot predict the snap). So: route once, reverse-geocode where each stop snapped (a point on a road),
+// and for stops that snapped to a different street than their address, move the waypoint toward the side
+// where the address's street is (middle of the arc of ring points whose road matches) and route again.
+// Results are cached per stop on this device (geocoding calls cost money); the stop keeps its pin.
+const NUDGE_KEY = 'jowla-nudge-v2';
+const NUDGE_RADII = [15, 25, 40];
 let nudgeCache = null;
 function nudgeStore() {
   if (!nudgeCache) { try { nudgeCache = JSON.parse(localStorage.getItem(NUDGE_KEY) || '{}'); } catch (e) { nudgeCache = {}; } }
   return nudgeCache;
+}
+function nudgeKeyOf(s) {
+  return s.db != null && s.rowid != null ? s.db + ':' + s.rowid : s.latitude.toFixed(5) + ',' + s.longtitude.toFixed(5);
 }
 async function roadAt(geocoder, lat, lng) {
   try {
@@ -370,40 +375,44 @@ async function roadAt(geocoder, lat, lng) {
     return c ? c.long_name : null;
   } catch (e) { return undefined; } // error (quota, network): unknown, do not cache
 }
-/** [lat, lng] to send instead of the pin, or null to keep the pin. */
-async function nudgeStop(geocoder, s) {
-  const want = streetKey(s.address);
-  if (!want) return null;
-  const store = nudgeStore();
-  const key = s.db != null && s.rowid != null ? s.db + ':' + s.rowid : s.latitude.toFixed(5) + ',' + s.longtitude.toFixed(5);
-  const hit = store[key];
-  if (hit && hit.s === want) return hit.p;
-  const here = await roadAt(geocoder, s.latitude, s.longtitude);
-  if (here === undefined) return null;
-  let best = null;
-  if (here && !sameStreet(here, want)) {
-    for (const r of NUDGE_RADII) {
-      const pts = ringPoints(s.latitude, s.longtitude, r, 8);
-      const names = await Promise.all(pts.map((p) => roadAt(geocoder, p.lat, p.lng)));
-      const i = names.findIndex((n) => n && sameStreet(n, want));
-      if (i >= 0) { best = [pts[i].lat, pts[i].lng]; break; }
-    }
+/** [lat, lng] on the address street's side of the pin, or null. */
+async function computeNudge(geocoder, s, want) {
+  for (const r of NUDGE_RADII) {
+    const pts = ringPoints(s.latitude, s.longtitude, r, 12);
+    const names = await Promise.all(pts.map((p) => roadAt(geocoder, p.lat, p.lng)));
+    const i = arcCenter(names.map((n) => !!n && sameStreet(n, want)));
+    if (i >= 0) return [pts[i].lat, pts[i].lng];
   }
-  store[key] = { s: want, p: best };
-  try { localStorage.setItem(NUDGE_KEY, JSON.stringify(store)); } catch (e) {}
-  return best;
+  return null;
 }
-/** Waypoint coordinates per stop (nudged where needed); the stops themselves keep their original pins. */
-async function waypointPoints(stops, nudge) {
-  const plain = stops.map((c) => ({ lat: c.latitude, lng: c.longtitude }));
-  if (!nudge || !window.google || !google.maps || !google.maps.Geocoder) return plain;
-  const geocoder = new google.maps.Geocoder();
-  const timeout = new Promise((res) => setTimeout(() => res(null), 6000));
-  const moved = await Promise.all(stops.map((c) => Promise.race([nudgeStop(geocoder, c).catch(() => null), timeout])));
-  return plain.map((p, i) => (moved[i] ? { lat: moved[i][0], lng: moved[i][1] } : p));
+/** Check where each ordered stop snapped; cache a nudge for those on the wrong street. Returns how many changed. */
+async function fixBadSnaps(geocoder, stops, snaps) {
+  const store = nudgeStore();
+  let changed = 0;
+  await Promise.all(stops.map(async (s, i) => {
+    const want = streetKey(s.address), key = nudgeKeyOf(s), hit = store[key];
+    if (!want || !snaps[i] || (hit && hit.s === want)) return;
+    const road = await roadAt(geocoder, snaps[i].lat, snaps[i].lng);
+    if (road === undefined) return;
+    if (road && !sameStreet(road, want)) {
+      const p = await computeNudge(geocoder, s, want);
+      store[key] = { s: want, p };
+      if (p) changed++;
+    } else store[key] = { s: want, p: null };
+  }));
+  try { localStorage.setItem(NUDGE_KEY, JSON.stringify(store)); } catch (e) {}
+  return changed;
+}
+/** Waypoint coordinates per stop (cached nudge where there is one); the stops keep their original pins. */
+function waypointPoints(stops) {
+  const store = nudgeStore();
+  return stops.map((c) => {
+    const hit = store[nudgeKeyOf(c)];
+    return hit && hit.p && hit.s === streetKey(c.address) ? { lat: hit.p[0], lng: hit.p[1] } : { lat: c.latitude, lng: c.longtitude };
+  });
 }
 
-async function requestRoute(start, candidates, endPoint, fixedOrder) {
+async function requestRoute(start, candidates, endPoint, fixedOrder, retried) {
   const travelMode = pickTravelMode(candidates, opts.travelPref);
   // The end is always a location (custom end, else back to the start), never a stop.
   // The end is the start (round trip) unless a stop was chosen as the final stop.
@@ -413,7 +422,7 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
   // DRIVE only: start in the direction of travel (fewer U-turns). No sideOfRoad: residential streets
   // are undivided, so both sides are visited from one stop and the order should not depend on the side.
   const drive = travelMode !== 'WALK';
-  const wpts = await waypointPoints(intermediates, drive);
+  const wpts = drive ? waypointPoints(intermediates) : intermediates.map((c) => ({ lat: c.latitude, lng: c.longtitude }));
   // Pin lat/lng, not the street address: tested on real stops, address waypoints entered from the wrong
   // street (a back-to-back neighbour) more often than the pin did (0.26.5).
   const buildBody = (hints) => ({
@@ -428,7 +437,7 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': API_KEY,
-        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.optimizedIntermediateWaypointIndex,routes.legs.duration'
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.optimizedIntermediateWaypointIndex,routes.legs.duration,routes.legs.endLocation'
       },
       body: JSON.stringify(buildBody(hints))
     });
@@ -451,6 +460,15 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
 
     const order = route.optimizedIntermediateWaypointIndex || intermediates.map((_, i) => i);
     const ordered = order.map(i => intermediates[i]);
+
+    // Did any stop snap to a different street than its address? Nudge those waypoints and route once more.
+    if (drive && !retried && window.google && google.maps && google.maps.Geocoder) {
+      const legs = route.legs || [];
+      const snaps = ordered.map((_, i) => { const ll = legs[i] && legs[i].endLocation && legs[i].endLocation.latLng; return ll ? { lat: ll.latitude, lng: ll.longitude } : null; });
+      const timeout = new Promise((res) => setTimeout(() => res(0), 8000));
+      const changed = await Promise.race([fixBadSnaps(new google.maps.Geocoder(), ordered, snaps).catch(() => 0), timeout]);
+      if (changed) return requestRoute(start, candidates, endPoint, fixedOrder, true);
+    }
 
     const durationSecs = parseInt(route.duration || '0', 10);
     const legSecs = (route.legs || []).map(l => parseInt(l.duration || '0', 10));

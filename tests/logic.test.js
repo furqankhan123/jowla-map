@@ -163,6 +163,11 @@ const ring = L.ringPoints(40, -100, 20, 8);
 assert.strictEqual(ring.length, 8);
 ring.forEach((p) => { const d = L.haversine({ lat: 40, lng: -100 }, p); assert.ok(d > 0.019 && d < 0.021, 'ring radius ~20 m (haversine is km)'); });
 
+assert.strictEqual(L.arcCenter([false, false, true, true, true, false]), 3);
+assert.strictEqual(L.arcCenter([true, false, false, false, true, true]), 5); // run wraps: 4,5,0 -> middle 5
+assert.strictEqual(L.arcCenter([false, false]), -1);
+assert.strictEqual(L.arcCenter([true, true, true]), 1);
+
 // --- pinIconUrl: status pin badge on route markers
 assert.strictEqual(L.pinIconUrl('grn-blank'), 'https://maps.google.com/mapfiles/kml/paddle/grn-blank.png');
 assert.strictEqual(L.pinIconUrl(' ylw-circle '), 'https://maps.google.com/mapfiles/kml/paddle/ylw-circle.png');

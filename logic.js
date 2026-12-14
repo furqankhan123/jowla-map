@@ -266,6 +266,19 @@
     return out;
   }
 
+  /** Index at the middle of the longest circular run of true values, or -1 when none. */
+  function arcCenter(flags) {
+    var n = flags.length, bestLen = 0, bestStart = -1, i = 0;
+    while (i < 2 * n) {
+      if (!flags[i % n]) { i++; continue; }
+      var j = i;
+      while (j < i + n && flags[j % n]) j++;
+      if (j - i > bestLen) { bestLen = j - i; bestStart = i; }
+      i = j + 1;
+    }
+    return bestLen ? (bestStart + Math.floor((bestLen - 1) / 2)) % n : -1;
+  }
+
   /** "Street sweep": visit each street once in one direction, chain streets by nearest end. */
   function streetSweepOrder(start, stops) {
     var groups = {};
@@ -316,7 +329,7 @@
   }
 
   var api = {
-    pinIconUrl: pinIconUrl, normStreet: normStreet, sameStreet: sameStreet, ringPoints: ringPoints,
+    pinIconUrl: pinIconUrl, normStreet: normStreet, sameStreet: sameStreet, ringPoints: ringPoints, arcCenter: arcCenter,
     mergeColumnRanges: mergeColumnRanges,
     decodePolyline: decodePolyline, countTurns: countTurns, streetKey: streetKey, addressLine1: addressLine1, streetSweepOrder: streetSweepOrder,
     bestStopSet: bestStopSet,

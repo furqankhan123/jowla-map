@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.27.1]
+- Nudge waypoints based on where Google actually snapped each stop, then re-route
+
 ## [0.27.0]
 - Nudge route waypoints onto the street named in the address (reverse-geocode check, cached per stop)
 
