@@ -246,6 +246,26 @@
     return String(address || '').split(',')[0].trim();
   }
 
+  var SUFFIX = { street: 'st', drive: 'dr', road: 'rd', lane: 'ln', avenue: 'ave', boulevard: 'blvd', court: 'ct', circle: 'cir', place: 'pl', trail: 'trl', parkway: 'pkwy', terrace: 'ter', highway: 'hwy', north: 'n', south: 's', east: 'e', west: 'w' };
+  /** "Platinum Drive" / "platinum dr." -> "platinum dr" (suffix and direction words abbreviated). */
+  function normStreet(name) {
+    return String(name || '').toLowerCase().replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean).map(function (w) { return SUFFIX[w] || w; }).join(' ');
+  }
+  /** True when two street names are the same road ("Platinum Drive" vs "platinum dr"). */
+  function sameStreet(a, b) {
+    var x = normStreet(a), y = normStreet(b);
+    return !!x && x === y;
+  }
+  /** n points on a circle of radius metres around a lat/lng (for nudging a pin toward another road). */
+  function ringPoints(lat, lng, radiusM, n) {
+    var out = [], dLat = radiusM / 111320, dLng = radiusM / (111320 * Math.cos(lat * Math.PI / 180));
+    for (var i = 0; i < n; i++) {
+      var a = 2 * Math.PI * i / n;
+      out.push({ lat: lat + dLat * Math.cos(a), lng: lng + dLng * Math.sin(a) });
+    }
+    return out;
+  }
+
   /** "Street sweep": visit each street once in one direction, chain streets by nearest end. */
   function streetSweepOrder(start, stops) {
     var groups = {};
@@ -296,7 +316,7 @@
   }
 
   var api = {
-    pinIconUrl: pinIconUrl,
+    pinIconUrl: pinIconUrl, normStreet: normStreet, sameStreet: sameStreet, ringPoints: ringPoints,
     mergeColumnRanges: mergeColumnRanges,
     decodePolyline: decodePolyline, countTurns: countTurns, streetKey: streetKey, addressLine1: addressLine1, streetSweepOrder: streetSweepOrder,
     bestStopSet: bestStopSet,

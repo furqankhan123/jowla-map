@@ -154,6 +154,15 @@ console.log('isAutoVisit ok');
   console.log('turns/sweep ok');
 })();
 
+// --- sameStreet / ringPoints: nudge a pin onto the street named in its address
+assert.ok(L.sameStreet('Platinum Drive', 'platinum dr'));
+assert.ok(L.sameStreet('N. Example Boulevard', 'n example blvd'));
+assert.ok(!L.sameStreet('Platinum Dr', 'Coral Lane'));
+assert.ok(!L.sameStreet('', ''));
+const ring = L.ringPoints(40, -100, 20, 8);
+assert.strictEqual(ring.length, 8);
+ring.forEach((p) => { const d = L.haversine({ lat: 40, lng: -100 }, p); assert.ok(d > 0.019 && d < 0.021, 'ring radius ~20 m (haversine is km)'); });
+
 // --- pinIconUrl: status pin badge on route markers
 assert.strictEqual(L.pinIconUrl('grn-blank'), 'https://maps.google.com/mapfiles/kml/paddle/grn-blank.png');
 assert.strictEqual(L.pinIconUrl(' ylw-circle '), 'https://maps.google.com/mapfiles/kml/paddle/ylw-circle.png');

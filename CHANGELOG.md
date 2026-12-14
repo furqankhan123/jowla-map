@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.27.0]
+- Nudge route waypoints onto the street named in the address (reverse-geocode check, cached per stop)
+
 ## [0.26.5]
 - Back to pin coordinates for route stops; address waypoints entered from the wrong street
 

@@ -351,6 +351,58 @@ async function runOptimization(map, start, bounds, source) {
   renderRoute(map, route, true);
 }
 
+// Pin nudging: a pin can sit nearer a boulevard behind the house than the street named in its address,
+// and Google snaps a waypoint to the nearest road. Reverse-geocode the road at the pin; if it is not the
+// address's street, look at rings of points around the pin and use the nearest one whose road matches.
+// Results are cached per stop on this device so each stop is checked once (geocoding calls cost money).
+const NUDGE_KEY = 'jowla-nudge-v1';
+const NUDGE_RADII = [12, 25, 40];
+let nudgeCache = null;
+function nudgeStore() {
+  if (!nudgeCache) { try { nudgeCache = JSON.parse(localStorage.getItem(NUDGE_KEY) || '{}'); } catch (e) { nudgeCache = {}; } }
+  return nudgeCache;
+}
+async function roadAt(geocoder, lat, lng) {
+  try {
+    const r = await geocoder.geocode({ location: { lat, lng } });
+    const res = (r.results || []).find((x) => x.types && x.types.includes('route'));
+    const c = res && res.address_components.find((a) => a.types.includes('route'));
+    return c ? c.long_name : null;
+  } catch (e) { return undefined; } // error (quota, network): unknown, do not cache
+}
+/** [lat, lng] to send instead of the pin, or null to keep the pin. */
+async function nudgeStop(geocoder, s) {
+  const want = streetKey(s.address);
+  if (!want) return null;
+  const store = nudgeStore();
+  const key = s.db != null && s.rowid != null ? s.db + ':' + s.rowid : s.latitude.toFixed(5) + ',' + s.longtitude.toFixed(5);
+  const hit = store[key];
+  if (hit && hit.s === want) return hit.p;
+  const here = await roadAt(geocoder, s.latitude, s.longtitude);
+  if (here === undefined) return null;
+  let best = null;
+  if (here && !sameStreet(here, want)) {
+    for (const r of NUDGE_RADII) {
+      const pts = ringPoints(s.latitude, s.longtitude, r, 8);
+      const names = await Promise.all(pts.map((p) => roadAt(geocoder, p.lat, p.lng)));
+      const i = names.findIndex((n) => n && sameStreet(n, want));
+      if (i >= 0) { best = [pts[i].lat, pts[i].lng]; break; }
+    }
+  }
+  store[key] = { s: want, p: best };
+  try { localStorage.setItem(NUDGE_KEY, JSON.stringify(store)); } catch (e) {}
+  return best;
+}
+/** Waypoint coordinates per stop (nudged where needed); the stops themselves keep their original pins. */
+async function waypointPoints(stops, nudge) {
+  const plain = stops.map((c) => ({ lat: c.latitude, lng: c.longtitude }));
+  if (!nudge || !window.google || !google.maps || !google.maps.Geocoder) return plain;
+  const geocoder = new google.maps.Geocoder();
+  const timeout = new Promise((res) => setTimeout(() => res(null), 6000));
+  const moved = await Promise.all(stops.map((c) => Promise.race([nudgeStop(geocoder, c).catch(() => null), timeout])));
+  return plain.map((p, i) => (moved[i] ? { lat: moved[i][0], lng: moved[i][1] } : p));
+}
+
 async function requestRoute(start, candidates, endPoint, fixedOrder) {
   const travelMode = pickTravelMode(candidates, opts.travelPref);
   // The end is always a location (custom end, else back to the start), never a stop.
@@ -361,12 +413,13 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
   // DRIVE only: start in the direction of travel (fewer U-turns). No sideOfRoad: residential streets
   // are undivided, so both sides are visited from one stop and the order should not depend on the side.
   const drive = travelMode !== 'WALK';
+  const wpts = await waypointPoints(intermediates, drive);
   // Pin lat/lng, not the street address: tested on real stops, address waypoints entered from the wrong
   // street (a back-to-back neighbour) more often than the pin did (0.26.5).
   const buildBody = (hints) => ({
     origin: { location: Object.assign({ latLng: { latitude: start.lat, longitude: start.lng } }, hints && start.heading != null ? { heading: start.heading } : {}) },
     destination: { location: { latLng: { latitude: endPt.lat, longitude: endPt.lng } } },
-    intermediates: intermediates.map(c => ({ location: { latLng: { latitude: c.latitude, longitude: c.longtitude } } })),
+    intermediates: intermediates.map((c, i) => ({ location: { latLng: { latitude: wpts[i].lat, longitude: wpts[i].lng } } })),
     travelMode: travelMode,
     optimizeWaypointOrder: !fixedOrder
   });
