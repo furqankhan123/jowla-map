@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.26.3]
+- Route no longer forces arriving on the house's side; both street sides are visited at once
+
 ## [0.26.2]
 - Route view: tapping a route pin opens the same popup as a normal pin (comments, last visit, Navigate, Visit Details)
 

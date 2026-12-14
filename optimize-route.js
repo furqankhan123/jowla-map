@@ -358,12 +358,13 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
   const endPt = endPoint ? { lat: endPoint.lat, lng: endPoint.lng } : { lat: start.lat, lng: start.lng };
   const intermediates = candidates;
 
-  // DRIVE only: start in the direction of travel and arrive on the house's side (fewer U-turns).
+  // DRIVE only: start in the direction of travel (fewer U-turns). No sideOfRoad: residential streets
+  // are undivided, so both sides are visited from one stop and the order should not depend on the side.
   const drive = travelMode !== 'WALK';
   const buildBody = (hints) => ({
     origin: { location: Object.assign({ latLng: { latitude: start.lat, longitude: start.lng } }, hints && start.heading != null ? { heading: start.heading } : {}) },
     destination: { location: { latLng: { latitude: endPt.lat, longitude: endPt.lng } } },
-    intermediates: intermediates.map(c => Object.assign({ location: { latLng: { latitude: c.latitude, longitude: c.longtitude } } }, hints ? { sideOfRoad: true } : {})),
+    intermediates: intermediates.map(c => Object.assign({ location: { latLng: { latitude: c.latitude, longitude: c.longtitude } } })),
     travelMode: travelMode,
     optimizeWaypointOrder: !fixedOrder
   });
