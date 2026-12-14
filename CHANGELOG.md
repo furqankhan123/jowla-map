@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.26.4]
+- Route to each house's own street using its address instead of the nearest road to the pin
+
 ## [0.26.3]
 - Route no longer forces arriving on the house's side; both street sides are visited at once
 

@@ -361,26 +361,28 @@ async function requestRoute(start, candidates, endPoint, fixedOrder) {
   // DRIVE only: start in the direction of travel (fewer U-turns). No sideOfRoad: residential streets
   // are undivided, so both sides are visited from one stop and the order should not depend on the side.
   const drive = travelMode !== 'WALK';
-  const buildBody = (hints) => ({
+  // Stops with a street address are sent as addresses so Google routes to the street the house fronts
+  // (a pin's nearest road can be a boulevard behind it); a 400 retries with plain lat/lng.
+  const buildBody = (hints, useAddress) => ({
     origin: { location: Object.assign({ latLng: { latitude: start.lat, longitude: start.lng } }, hints && start.heading != null ? { heading: start.heading } : {}) },
     destination: { location: { latLng: { latitude: endPt.lat, longitude: endPt.lng } } },
-    intermediates: intermediates.map(c => Object.assign({ location: { latLng: { latitude: c.latitude, longitude: c.longtitude } } })),
+    intermediates: intermediates.map(c => waypointFor(c, useAddress)),
     travelMode: travelMode,
     optimizeWaypointOrder: !fixedOrder
   });
-  const post = (hints) => fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+  const post = (hints, useAddress) => fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': API_KEY,
         'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.optimizedIntermediateWaypointIndex,routes.legs.duration'
       },
-      body: JSON.stringify(buildBody(hints))
+      body: JSON.stringify(buildBody(hints, useAddress))
     });
 
   try {
-    let res = await post(drive);
-    if (!res.ok && drive && res.status === 400) res = await post(false); // hints rejected: plain request
+    let res = await post(drive, true);
+    if (!res.ok && res.status === 400) res = await post(false, false); // hints or an address rejected: plain lat/lng request
     if (!res.ok) {
       const errText = await res.text();
       showToast('Routes API error ' + res.status + ': ' + errText.slice(0, 120), { type: 'error' });
