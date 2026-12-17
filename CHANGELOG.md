@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.28.0]
+- Starting a route asks where to return to and a back-by time (replaces the Target time setting)
+
 ## [0.27.1]
 - Nudge waypoints based on where Google actually snapped each stop, then re-route
 

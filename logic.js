@@ -73,8 +73,8 @@
     return { etas, endEta };
   }
 
-  /** Rough tour time: nearest-neighbour path from start and back (haversine x 1.3 detour) + visits. */
-  function estimateTourMins(start, cands, mode, visitMins) {
+  /** Rough tour time: nearest-neighbour path from start to `end` (default: back to start) (haversine x 1.3 detour) + visits. */
+  function estimateTourMins(start, cands, mode, visitMins, end) {
     visitMins = visitMins == null ? 3 : visitMins;
     const kmh = mode === 'WALK' ? 4.5 : 30;
     let km = 0, cur = { lat: start.lat, lng: start.lng };
@@ -87,7 +87,8 @@
       }
       km += bd; cur = left.splice(bi, 1)[0];
     }
-    km += haversine(cur, { lat: start.lat, lng: start.lng });
+    var fin = end || start;
+    km += haversine(cur, { lat: fin.lat, lng: fin.lng });
     return (km * 1.3 / kmh) * 60 + cands.length * visitMins;
   }
 
@@ -176,7 +177,7 @@
   /** Pick the stop set with the most visits per estimated minute (start -> set -> start).
    *  cands: eligible stops (any order). Seeds are the start and the best clusters; for each seed the nearest
    *  maxStops stops are trimmed to fit targetMins. Returns { stops, label, mins, perHour }. */
-  function bestStopSet(start, cands, mode, targetMins, maxStops, visitMins) {
+  function bestStopSet(start, cands, mode, targetMins, maxStops, visitMins, end) {
     if (!cands.length) return null;
     var seeds = [{ lat: start.lat, lng: start.lng, label: 'Nearest' }];
     findClusters(cands, 0.4, 4).slice(0, 5).forEach(function (c) {
@@ -186,8 +187,8 @@
     seeds.forEach(function (seed) {
       var set = cands.map(function (c) { return { c: c, d: haversine(seed, { lat: c.latitude, lng: c.longtitude }) }; })
         .sort(function (a, b) { return a.d - b.d; }).slice(0, maxStops).map(function (x) { return x.c; });
-      var mins = estimateTourMins(start, set, mode, visitMins);
-      while (set.length > 2 && targetMins && mins > targetMins) { set.pop(); mins = estimateTourMins(start, set, mode, visitMins); }
+      var mins = estimateTourMins(start, set, mode, visitMins, end);
+      while (set.length > 2 && targetMins && mins > targetMins) { set.pop(); mins = estimateTourMins(start, set, mode, visitMins, end); }
       var perHour = set.length / mins * 60;
       // Require a clear (5%) win over the first (nearest) set so ties stay with Nearest.
       if (!best || perHour > best.perHour * 1.05) best = { stops: set, label: seed.label, mins: Math.round(mins), perHour: perHour };
@@ -322,6 +323,23 @@
   }
 
   /** URL of the status "paddle" pin for a row's marker code (e.g. "grn-blank"); '' when the row has none. */
+  /** Minutes from nowMs until today's "HH:MM"; null when blank (no limit); 0 when that time has passed. */
+  function minsUntil(hhmm, nowMs) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+    if (!m) return null;
+    var d = new Date(nowMs);
+    d.setHours(+m[1], +m[2], 0, 0);
+    return Math.max(0, Math.floor((d.getTime() - nowMs) / 60000));
+  }
+
+  /** Default return time: now + 60 min, rounded up to the next quarter hour, as "HH:MM". */
+  function defaultReturnTime(nowMs) {
+    var q = 15 * 60000;
+    var d = new Date(Math.ceil((nowMs + 60 * 60000) / q) * q);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
   function pinIconUrl(code) {
     var c = String(code == null ? '' : code).trim();
     if (!/^[A-Za-z0-9_-]+$/.test(c)) return '';
@@ -332,7 +350,7 @@
     pinIconUrl: pinIconUrl, normStreet: normStreet, sameStreet: sameStreet, ringPoints: ringPoints, arcCenter: arcCenter,
     mergeColumnRanges: mergeColumnRanges,
     decodePolyline: decodePolyline, countTurns: countTurns, streetKey: streetKey, addressLine1: addressLine1, streetSweepOrder: streetSweepOrder,
-    bestStopSet: bestStopSet,
+    bestStopSet: bestStopSet, minsUntil: minsUntil, defaultReturnTime: defaultReturnTime,
     isAutoVisit: isAutoVisit, parseCityParam: parseCityParam, matchesFilters: matchesFilters, filtersToQuery: filtersToQuery,
     computeEtas: computeEtas, estimateTourMins: estimateTourMins, haversine: haversine, findClusters: findClusters, pickTravelMode: pickTravelMode
   };

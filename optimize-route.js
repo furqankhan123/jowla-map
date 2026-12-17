@@ -12,13 +12,17 @@ const ROUTE_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const MAX_FIT_ITERATIONS = 3;
 
 // User-adjustable settings (persisted)
-const opts = { recentDays: 180, includeRecent: false, targetMins: 60, customStart: null, defaultEnd: null, travelPref: 'DRIVE', stopChoice: 'nearest', fewerUturns: false };
+const opts = { recentDays: 180, includeRecent: false, returnTime: '', noLimit: false, customStart: null, defaultEnd: null, travelPref: 'DRIVE', stopChoice: 'nearest', fewerUturns: false };
 try {
   Object.assign(opts, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
 } catch (e) {}
 function saveOpts() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(opts)); } catch (e) {}
 }
+// The fixed "Target time" setting was replaced by the per-route "Back by" time (0.28.0).
+if ('targetMins' in opts) { delete opts.targetMins; saveOpts(); }
+// Minute budget and return deadline for the route being optimized, set by the start-route prompt.
+let runTarget = { mins: null, by: null };
 // One-time: the default travel mode changed from Auto to Drive (saved settings still held 'auto').
 if (opts.travelDefault !== 2) { opts.travelPref = 'DRIVE'; opts.travelDefault = 2; saveOpts(); }
 const API_KEY = window.JOWLA_CONFIG.apiKey;
@@ -186,6 +190,7 @@ function addOptimizeControl(map) {
 }
 
 let skipReplanPrompt = false;
+let skipStartPrompt = false;
 function optimizeCurrentView(map, override) {
   if (optimizing) return;
   if (!skipReplanPrompt && currentRoute && currentRoute.stops.some((x) => !x.done)) {
@@ -193,6 +198,8 @@ function optimizeCurrentView(map, override) {
     return;
   }
   skipReplanPrompt = false;
+  if (!skipStartPrompt) { askRouteStart(map, override); return; }
+  skipStartPrompt = false;
   const bounds = override ? override.bounds : map.getBounds();
   if (!bounds) {
     showToast('Map not ready yet', { type: 'error' });
@@ -268,6 +275,8 @@ function getStopsInBounds(bounds, allLocations) {
 }
 
 async function runOptimization(map, start, bounds, source) {
+  const targetMins = runTarget.mins;
+  const endPt = endFromOpts();
   let candidates = getStopsInBounds(bounds, source);
   candidates = candidates
     .map(loc => ({
@@ -279,7 +288,7 @@ async function runOptimization(map, start, bounds, source) {
   candidates = dedupeByLatLng(candidates);
   if (opts.stopChoice === 'best' && candidates.length > 2) {
     const mode0 = pickTravelMode(candidates.slice(0, MAX_STOPS), opts.travelPref);
-    const best = bestStopSet(start, candidates.filter((c) => !c._auto || candidates.length < MAX_STOPS * 2), mode0, opts.targetMins, MAX_STOPS);
+    const best = bestStopSet(start, candidates.filter((c) => !c._auto || candidates.length < MAX_STOPS * 2), mode0, targetMins, MAX_STOPS, AVG_VISIT_MINS, endPt);
     if (best && best.stops.length >= 2) {
       candidates = best.stops.slice().sort((a, b) => a.dist - b.dist);
       if (best.label !== 'Nearest') showToast(best.label + ' (~' + best.mins + ' min)');
@@ -296,10 +305,10 @@ async function runOptimization(map, start, bounds, source) {
   // stops (proportionally) and re-optimize, up to MAX_FIT_ITERATIONS times.
   // Cheap pre-trim (no API cost): keep the largest nearest-first prefix whose estimated
   // tour fits the target, so the first Routes call usually already fits.
-  if (opts.targetMins) {
+  if (targetMins) {
     while (candidates.length > 2) {
       const mode = pickTravelMode(candidates, opts.travelPref);
-      if (estimateTourMins(start, candidates, mode) <= opts.targetMins) break;
+      if (estimateTourMins(start, candidates, mode, AVG_VISIT_MINS, endPt) <= targetMins) break;
       candidates = candidates.slice(0, candidates.length - 1);
     }
   }
@@ -307,9 +316,9 @@ async function runOptimization(map, start, bounds, source) {
   for (let iter = 0; iter < MAX_FIT_ITERATIONS; iter++) {
     result = await requestRoute(start, candidates, endFromOpts());
     if (!result) return;
-    if (!opts.targetMins || result.totalMins <= opts.targetMins * 1.1 || candidates.length <= 2) break;
+    if (!targetMins || result.totalMins <= targetMins * 1.1 || candidates.length <= 2) break;
     const perStop = result.totalMins / candidates.length;
-    let keep = Math.max(2, Math.min(candidates.length - 1, Math.floor(opts.targetMins / perStop)));
+    let keep = Math.max(2, Math.min(candidates.length - 1, Math.floor(targetMins / perStop)));
     candidates = candidates.slice(0, keep); // already sorted nearest-first
   }
 
@@ -329,8 +338,8 @@ async function runOptimization(map, start, bounds, source) {
       }
     }
   }
-  if (opts.targetMins && result.totalMins > opts.targetMins * 1.1) {
-    showToast('~' + result.totalMins + ' min (over the ' + opts.targetMins + ' min target)');
+  if (runTarget.by && Date.now() + result.totalMins * 60000 > runTarget.by + 5 * 60000) {
+    showToast('Ends ~' + fmtTime(new Date(Date.now() + result.totalMins * 60000)) + ', after your ' + fmtTime(new Date(runTarget.by)) + ' return time');
   }
   const route = {
     stops: result.ordered.map(s => ({
@@ -345,6 +354,7 @@ async function runOptimization(map, start, bounds, source) {
       ? { lat: opts.defaultEnd.lat, lng: opts.defaultEnd.lng, name: opts.defaultEnd.name }
       : { lat: start.lat, lng: start.lng, name: opts.customStart ? opts.customStart.name : 'start', same: true },
     encoded: result.encoded,
+    returnBy: runTarget.by,
     savedAt: Date.now()
   };
   try { localStorage.setItem(ROUTE_KEY, JSON.stringify(route)); } catch (e) {}
@@ -508,6 +518,78 @@ function askReplan(map, override) {
     else if (act === 'new') { skipReplanPrompt = true; optimizeCurrentView(map, override); }
   });
 }
+/** Start-of-route prompt: where to finish ("Return to") and when to be back ("Back by"). */
+function askRouteStart(map, override) {
+  const old = document.getElementById('route-start');
+  if (old) old.remove();
+  const legacy = opts.defaultEnd && !opts.defaultEnd.placeId ? opts.defaultEnd.name : '';
+  const endSel = placeSel('rs-end', opts.defaultEnd && opts.defaultEnd.placeId, 'Back to start', legacy)
+    .replace('</select>', '<option value="__other">Other address…</option></select>');
+  const ahead = opts.returnTime && minsUntil(opts.returnTime, Date.now()) > 0;
+  const timeVal = ahead ? opts.returnTime : defaultReturnTime(Date.now());
+  const box = document.createElement('div');
+  box.id = 'route-start';
+  box.innerHTML = `<div class="rc-card" role="dialog" aria-label="Start a route"><div class="rs-title">Start a route</div>` +
+    `<label class="rs-field">Return to ${endSel}</label>` +
+    `<div id="rs-other" hidden><input id="rs-addr" type="text" placeholder="Type an address or place" autocomplete="off"><div id="rs-sugg"></div></div>` +
+    `<div class="rs-field rs-time"><label for="rs-time">Back by</label><input id="rs-time" type="time" value="${timeVal}"${opts.noLimit ? ' disabled' : ''}>` +
+    `<label class="chk"><input type="checkbox" id="rs-nolimit"${opts.noLimit ? ' checked' : ''}> No limit</label></div>` +
+    `<div id="rs-err" class="rs-err" hidden></div>` +
+    `<button type="button" class="nav-btn" data-a="start">Start route</button>` +
+    `<button type="button" class="nav-btn alt" data-a="cancel">Cancel</button></div>`;
+  document.body.appendChild(box);
+  const sel = box.querySelector('#rs-end');
+  const other = box.querySelector('#rs-other');
+  const addr = box.querySelector('#rs-addr');
+  const timeIn = box.querySelector('#rs-time');
+  const noLim = box.querySelector('#rs-nolimit');
+  const err = box.querySelector('#rs-err');
+  const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+  let picked = null;
+  sel.addEventListener('change', () => { other.hidden = sel.value !== '__other'; if (!other.hidden) addr.focus(); });
+  if (window.google && google.maps) {
+    attachPlaceAutocomplete(addr, box.querySelector('#rs-sugg'), (pt) => { picked = pt; addr.value = pt.name; });
+  }
+  addr.addEventListener('input', () => { if (picked && addr.value !== picked.name) picked = null; });
+  noLim.addEventListener('change', () => { timeIn.disabled = noLim.checked; });
+  const close = () => box.remove();
+  box.addEventListener('click', async (ev) => {
+    const a = ev.target.closest('button[data-a]');
+    if (!a) { if (ev.target === box) close(); return; }
+    if (a.dataset.a === 'cancel') { close(); return; }
+    err.hidden = true;
+    let mins = null, by = null;
+    if (!noLim.checked) {
+      if (!timeIn.value) { fail('Pick a time to be back, or tick No limit'); return; }
+      mins = minsUntil(timeIn.value, Date.now());
+      if (!mins) { fail('That time has already passed'); return; }
+      const [h, m] = timeIn.value.split(':').map(Number);
+      const d = new Date(); d.setHours(h, m, 0, 0); by = d.getTime();
+    }
+    const v = sel.value;
+    if (v === '__other') {
+      let pt = picked;
+      const q = addr.value.trim();
+      if (!pt) {
+        if (!q) { fail('Type an address to return to'); return; }
+        try { const g = await geocodeAddress(q); pt = { lat: g.lat, lng: g.lng, name: q }; } catch (e) { fail('Address not found'); return; }
+      }
+      opts.defaultEnd = { lat: pt.lat, lng: pt.lng, name: pt.name };
+    } else if (v !== '__legacy') {
+      const p = readPlaces().find((x) => x.id === v);
+      opts.defaultEnd = p ? { lat: p.lat, lng: p.lng, name: p.name, placeId: p.id } : null;
+    }
+    opts.noLimit = noLim.checked;
+    if (timeIn.value) opts.returnTime = timeIn.value;
+    saveOpts();
+    refreshSettingsUi();
+    runTarget = { mins, by };
+    close();
+    skipReplanPrompt = true;
+    skipStartPrompt = true;
+    optimizeCurrentView(map, override);
+  });
+}
 /** Reroute only the undone stops from the current position; done stops stay as they are. */
 function replanRemaining() {
   if (optimizing || !currentRoute) return;
@@ -530,7 +612,7 @@ function replanRemaining() {
         stops: done.concat(r.ordered.map(strip)),
         legSecs: done.map(() => 0).concat(r.legSecs),
         totalMins: r.totalMins, travelMode: r.travelMode, start: pos,
-        end: old.end, encoded: r.encoded, savedAt: Date.now()
+        end: old.end, encoded: r.encoded, returnBy: old.returnBy || null, savedAt: Date.now()
       };
       persistRouteObj(route);
       renderRoute(mapRef, route);
@@ -562,7 +644,7 @@ async function rerouteWithEnd(endPoint) {
     });
     const route = {
       stops: r.ordered.map(strip), legSecs: r.legSecs, totalMins: r.totalMins, travelMode: r.travelMode,
-      start: old.start, encoded: r.encoded, savedAt: Date.now(),
+      start: old.start, encoded: r.encoded, returnBy: old.returnBy || null, savedAt: Date.now(),
       end: endPoint
         ? { lat: endPoint.lat, lng: endPoint.lng, name: endPoint.name || 'end point' }
         : { lat: old.start.lat, lng: old.start.lng, name: opts.customStart ? opts.customStart.name : 'start', same: true }
@@ -813,7 +895,6 @@ function refreshSettingsUi() {
 
   el.innerHTML = `
     <div class="settings">
-      <label>Target time ${sel('opt-target', opts.targetMins, [[30, '30 min'], [45, '45 min'], [60, '60 min'], [0, 'No limit']])}</label>
       <label>Skip visited within ${sel('opt-days', opts.recentDays, [[30, '30 days'], [90, '90 days'], [180, '180 days']])}</label>
       <label class="chk"><input type="checkbox" id="opt-recent"${opts.includeRecent ? ' checked' : ''}> Include recently visited</label>
       <label>Fewer U-turns (uses one more request) ${sel('opt-uturn', opts.fewerUturns ? '1' : '0', [['0', 'Off'], ['1', 'On']])}</label>
@@ -836,7 +917,6 @@ function refreshSettingsUi() {
       <div class="version">v${APP_VERSION}</div>
     </div>`;
 
-  document.getElementById('opt-target').addEventListener('change', (e) => { opts.targetMins = parseInt(e.target.value, 10); saveOpts(); });
   document.getElementById('opt-days').addEventListener('change', (e) => { opts.recentDays = parseInt(e.target.value, 10); saveOpts(); });
   document.getElementById('opt-uturn').addEventListener('change', (e) => { opts.fewerUturns = e.target.value === '1'; saveOpts(); });
   document.getElementById('opt-choice').addEventListener('change', (e) => { opts.stopChoice = e.target.value; saveOpts(); });
@@ -984,6 +1064,10 @@ function openEndPicker() {
   setTimeout(() => input.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
 }
 
+/** True when the route's end ETA is more than a few minutes past its "Back by" time. */
+function isLate(route, endEta) {
+  return !!(route && route.returnBy && endEta && endEta > route.returnBy + 2 * 60000);
+}
 function fmtTime(d) {
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
@@ -1008,7 +1092,11 @@ function updateEtas() {
   document.querySelectorAll('#route-results .stop-row').forEach((row) => {
     const el = row.querySelector('.eta');
     if (!el) return;
-    if (row.classList.contains('end-row')) { if (endEta) el.textContent = fmtTime(new Date(endEta)); return; }
+    if (row.classList.contains('end-row')) {
+      if (endEta) el.textContent = fmtTime(new Date(endEta));
+      el.classList.toggle('late', isLate(currentRoute, endEta));
+      return;
+    }
     const v = etas[+row.dataset.i];
     el.textContent = v ? fmtTime(new Date(v)) : '\u2713';
   });
@@ -1074,7 +1162,9 @@ function showRoutePanel(orderedStops, totalMins, travelMode, start, legSecs, end
   });
   if (endStop) {
     t += ((legSecs && legSecs[orderedStops.length]) || 0) * 1000;
-    const eEta = legSecs && legSecs.length > orderedStops.length ? `<span class="eta">${fmtTime(new Date(t))}</span>` : '';
+    const late = isLate(currentRoute, t);
+    const eEta = legSecs && legSecs.length > orderedStops.length
+      ? `<span class="eta${late ? ' late' : ''}"${late ? ` title="After your ${fmtTime(new Date(currentRoute.returnBy))} return time"` : ''}>${fmtTime(new Date(t))}</span>` : '';
     const nbE = navButtons(endStop.latitude, endStop.longtitude);
     html += `<li class="stop-row end-row" data-end="1"><span class="num end">E</span><span class="nm">${eEta}${e(end.same ? 'End: back at ' + end.name : 'End: ' + end.name)}</span>` +
       `<a class="go" href="${e(nbE.primary.url)}" target="_blank" rel="noopener">Go</a></li>`;

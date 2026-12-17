@@ -174,3 +174,19 @@ assert.strictEqual(L.pinIconUrl(' ylw-circle '), 'https://maps.google.com/mapfil
 assert.strictEqual(L.pinIconUrl(''), '');
 assert.strictEqual(L.pinIconUrl(undefined), '');
 assert.strictEqual(L.pinIconUrl('x"><script>'), '');
+
+// --- return time: minsUntil / defaultReturnTime / estimateTourMins with a different end
+{
+  const at = (h, m) => { const d = new Date(2026, 0, 5, h, m, 0, 0); return d.getTime(); };
+  assert.strictEqual(L.minsUntil('17:30', at(16, 0)), 90);
+  assert.strictEqual(L.minsUntil('15:00', at(16, 0)), 0);
+  assert.strictEqual(L.minsUntil('', at(16, 0)), null);
+  assert.strictEqual(L.minsUntil(null, at(16, 0)), null);
+  assert.strictEqual(L.defaultReturnTime(at(16, 47)), '18:00');
+  assert.strictEqual(L.defaultReturnTime(at(16, 0)), '17:00');
+  assert.strictEqual(L.defaultReturnTime(at(9, 1)), '10:15');
+  const s0 = { lat: 10, lng: 10 };
+  const c0 = [{ latitude: 10.001, longtitude: 10 }];
+  assert.ok(L.estimateTourMins(s0, c0, 'DRIVE', 3, { lat: 10.3, lng: 10 }) > L.estimateTourMins(s0, c0, 'DRIVE', 3) + 30);
+  console.log('return time ok');
+}
